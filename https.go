@@ -471,6 +471,7 @@ func (proxy *ProxyHttpServer) handleHttps(w http.ResponseWriter, r *http.Request
 		// For HTTP/2 (isH2Tunnel), the handler must block, the HTTP/2 server keeps the H2
 		// stream alive only while ServeHTTP is running; returning early closes the stream.
 		mitmWork := func() {
+			allowH2 := proxy.allowHTTP2(ctx)
 			// Check if this is an HTTP or an HTTPS MITM request. The CONNECT
 			// request was parsed through the hijacked reader, so any bytes the
 			// client sent in the same write (e.g. a TLS ClientHello) are buffered
@@ -496,7 +497,7 @@ func (proxy *ProxyHttpServer) handleHttps(w http.ResponseWriter, r *http.Request
 				}
 				tlsConfig = tlsConfig.Clone()
 
-				if proxy.AllowHTTP2 {
+				if allowH2 {
 					if !slices.Contains(tlsConfig.NextProtos, "h2") {
 						tlsConfig.NextProtos = append(tlsConfig.NextProtos, "h2")
 					}
@@ -516,12 +517,12 @@ func (proxy *ProxyHttpServer) handleHttps(w http.ResponseWriter, r *http.Request
 					}
 					return
 				}
-				if proxy.AllowHTTP2 && rawClientTls.ConnectionState().NegotiatedProtocol == "h2" {
+				if allowH2 && rawClientTls.ConnectionState().NegotiatedProtocol == "h2" {
 					ctx.Logf("ALPN negotiated h2, starting http2.ServeConn")
 					proxy.serveH2Mitm(client, host, ctx)
 					return
 				}
-			} else if proxy.AllowHTTP2 {
+			} else if allowH2 {
 				// Handle cleartext HTTP/2 (h2c) by looking for the client preface.
 				preface, err := readBuffer.Peek(len(http2.ClientPreface))
 				if err == nil && string(preface) == http2.ClientPreface {

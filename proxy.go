@@ -55,6 +55,9 @@ type ProxyHttpServer struct {
 	KeepHeader bool
 	// AllowHTTP2, when true, enables HTTP/2 support in the proxy. Disabled by default.
 	AllowHTTP2 bool
+	// AllowHTTP2Func, when set and AllowHTTP2 is false, decides HTTP/2 for each MITM'd
+	// connection: whether h2 is offered over ALPN, served once negotiated, and h2c sniffed.
+	AllowHTTP2Func func(ctx *ProxyCtx) bool
 	// When PreventCanonicalization is true, the header names present in
 	// the request sent through the proxy are directly passed to the destination server,
 	// instead of following the HTTP RFC for their canonicalization.
@@ -182,4 +185,9 @@ func NewProxyHttpServer() *ProxyHttpServer {
 	}
 	proxy.ConnectDial = dialerFromEnv(&proxy)
 	return &proxy
+}
+
+// allowHTTP2 reports whether HTTP/2 is on for this MITM'd connection.
+func (proxy *ProxyHttpServer) allowHTTP2(ctx *ProxyCtx) bool {
+	return proxy.AllowHTTP2 || (proxy.AllowHTTP2Func != nil && proxy.AllowHTTP2Func(ctx))
 }

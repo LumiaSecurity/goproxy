@@ -713,3 +713,55 @@ type buffConn struct {
 func (c *buffConn) Read(b []byte) (int, error) {
 	return c.r.Read(b)
 }
+
+// TestMitmHTTP2PerConnection checks that AllowHTTP2Func decides h2 per MITM'd connection
+// when AllowHTTP2 is off: the allowed host negotiates h2, the other stays on HTTP/1.1.
+func TestMitmHTTP2PerConnection(t *testing.T) {
+	backendFor := func() *httptest.Server {
+		b := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.WriteString(w, "ok")
+		}))
+		b.EnableHTTP2 = true
+		b.StartTLS()
+		t.Cleanup(b.Close)
+		return b
+	}
+	allowed, other := backendFor(), backendFor()
+	allowedHost := allowed.Listener.Addr().String()
+
+	proxy := goproxy.NewProxyHttpServer()
+	proxy.AllowHTTP2Func = func(ctx *goproxy.ProxyCtx) bool { return ctx.Req.Host == allowedHost }
+	proxy.Tr = &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}
+	proxy.OnRequest().HandleConnect(goproxy.AlwaysMitm)
+	proxySrv := httptest.NewServer(proxy)
+	defer proxySrv.Close()
+
+	proxyURL, err := url.Parse(proxySrv.URL)
+	require.NoError(t, err)
+	client := &http.Client{Transport: &http.Transport{
+		Proxy:             http.ProxyURL(proxyURL),
+		ForceAttemptHTTP2: true,
+		TLSClientConfig:   &tls.Config{InsecureSkipVerify: true, NextProtos: []string{"h2", "http/1.1"}},
+	}}
+
+	for _, tc := range []struct {
+		name      string
+		url       string
+		wantProto int
+	}{
+		{"allowed connection negotiates h2", allowed.URL, 2},
+		{"other connection stays on HTTP/1.1", other.URL, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, tc.url+"/x", nil)
+			require.NoError(t, err)
+			resp, err := client.Do(req)
+			require.NoError(t, err)
+			defer resp.Body.Close()
+			body, err := io.ReadAll(resp.Body)
+			require.NoError(t, err)
+			assert.Equal(t, "ok", string(body))
+			assert.Equal(t, tc.wantProto, resp.ProtoMajor)
+		})
+	}
+}
